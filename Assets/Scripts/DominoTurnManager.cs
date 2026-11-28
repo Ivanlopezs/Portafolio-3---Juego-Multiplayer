@@ -3,6 +3,7 @@ using UnityEngine;
 using UnityEngine.UI;
 using Photon.Pun;
 using Photon.Realtime;
+using UnityEngine.SceneManagement;
 
 public class DominoTurnManager : MonoBehaviour
 {
@@ -29,6 +30,7 @@ public class DominoTurnManager : MonoBehaviour
     private DominoTile selectedTile;
     private int consecutivePasses = 0;
     private int onlineReserveCount = -1;
+    private bool gameFinished = false;
 
     public PlayerData CurrentPlayer
     {
@@ -113,6 +115,10 @@ public class DominoTurnManager : MonoBehaviour
             return;
         }
 
+        gameFinished = false;
+        consecutivePasses = 0;
+        GameResultData.Clear();
+
         selectedTile = null;
         UpdatePlacementButtons();
 
@@ -178,6 +184,10 @@ public class DominoTurnManager : MonoBehaviour
         }
 
         int onlinePlayerCount = PhotonNetwork.CurrentRoom.MaxPlayers;
+
+        gameFinished = false;
+        consecutivePasses = 0;
+        GameResultData.Clear();
 
         gameSetup.InitializeOnlineGame(onlinePlayerCount);
 
@@ -266,6 +276,9 @@ public class DominoTurnManager : MonoBehaviour
 
     public void SelectTile(DominoTile tile)
     {
+        if (gameFinished)
+            return;
+
         if (tile == null || CurrentPlayer == null)
             return;
 
@@ -338,6 +351,10 @@ public class DominoTurnManager : MonoBehaviour
         DominoTile tile,
         DominoPlacementSide side)
     {
+
+        if (gameFinished)
+            return false;
+
         if (CurrentPlayer == null || tile == null)
             return false;
 
@@ -389,18 +406,32 @@ public class DominoTurnManager : MonoBehaviour
             return false;
         }
 
-        CurrentPlayer.hand.RemoveTile(tile);
+        int playerWhoPlaced = currentPlayerIndex;
+        PlayerData player = CurrentPlayer;
+
+        player.hand.RemoveTile(tile);
 
         Debug.Log(
-            CurrentPlayer.playerName +
+            player.playerName +
             " colocó una ficha en " + side
         );
 
-        gameEvents.NotifyTilePlaced(tile, currentPlayerIndex, side);
-
+        gameEvents.NotifyTilePlaced(tile, playerWhoPlaced, side);
         selectedTile = null;
-
         UpdatePlacementButtons();
+        consecutivePasses = 0;
+
+
+        if (player.hand.Tiles.Count == 0)
+        {
+            FinishGame(
+                new List<string> { player.playerName },
+                false,
+                "El jugador se quedó sin fichas."
+            );
+
+            return true;
+        }
 
         AdvanceTurn();
 
@@ -409,6 +440,9 @@ public class DominoTurnManager : MonoBehaviour
 
     public void DrawUntilPlayable()
     {
+        if (gameFinished)
+            return;
+
         if (CurrentPlayer == null)
             return;
 
@@ -486,6 +520,9 @@ public class DominoTurnManager : MonoBehaviour
 
     public void PassTurn()
     {
+        if (gameFinished)
+            return;
+
         if (CurrentPlayer == null)
             return;
 
@@ -530,6 +567,14 @@ public class DominoTurnManager : MonoBehaviour
 
         UpdatePlacementButtons();
 
+        consecutivePasses++;
+
+        if (consecutivePasses >= players.Count)
+        {
+            FinishBlockedGame();
+            return;
+        }
+
         AdvanceTurn();
     }
 
@@ -568,7 +613,6 @@ public class DominoTurnManager : MonoBehaviour
 
         PlayerHand handToShow = CurrentPlayer.hand;
 
-        // En online, cada cliente muestra únicamente su propia mano.
         if (GameSettings.SelectedMode == GameMode.Online &&
             photonGameSyncManager != null)
         {
@@ -875,22 +919,24 @@ public class DominoTurnManager : MonoBehaviour
 
         UpdatePlacementButtons();
 
-        AdvanceTurn();
-
         if (consecutivePasses >= players.Count)
         {
-            gameEvents.NotifyGameBlocked();
+            if (PhotonNetwork.IsMasterClient)
+            {
+                FinishBlockedGame();
+            }
+            else
+            {
+                ShowFeedback(
+                    "¡Partida bloqueada! Esperando el resultado del anfitrión..."
+                );
+            }
 
-            ShowFeedback(
-                "¡Partida bloqueada! Todos los jugadores han pasado."
-            );
+            return;
+        }
 
-            Debug.Log("La partida online está bloqueada.");
-        }
-        else
-        {
-            ShowFeedback("Turno pasado correctamente.");
-        }
+        AdvanceTurn();
+        ShowFeedback("Turno pasado correctamente.");
     }
 
 
@@ -944,6 +990,19 @@ public class DominoTurnManager : MonoBehaviour
             " colocó una ficha en " + side
         );
 
+
+        if (PhotonNetwork.IsMasterClient &&
+            players[playerIndex].hand.Tiles.Count == 0)
+        {
+            FinishGame(
+                new List<string> { players[playerIndex].playerName },
+                false,
+                "El jugador se quedó sin fichas."
+            );
+
+            return;
+        }
+
         currentPlayerIndex = playerIndex;
         AdvanceTurn();
     }
@@ -965,6 +1024,99 @@ public class DominoTurnManager : MonoBehaviour
         ShowFeedback(
             "¡La partida ha comenzado nuevamente!"
         );
+    }
+
+    private void FinishBlockedGame()
+    {
+        if (gameFinished || players == null || players.Count == 0)
+            return;
+
+        int minimumTiles = int.MaxValue;
+
+        List<string> winners = new List<string>();
+
+        foreach (PlayerData player in players)
+        {
+            int tileCount = player.hand.Tiles.Count;
+
+            if (tileCount < minimumTiles)
+            {
+                minimumTiles = tileCount;
+                winners.Clear();
+                winners.Add(player.playerName);
+            }
+            else if (tileCount == minimumTiles)
+            {
+                winners.Add(player.playerName);
+            }
+        }
+
+        bool isDraw = winners.Count > 1;
+
+        gameEvents.NotifyGameBlocked();
+
+        FinishGame(
+            winners,
+            isDraw,
+            "La partida quedó bloqueada porque todos los jugadores pasaron."
+        );
+    }
+
+    private void FinishGame(
+        List<string> winnerNames,
+        bool isDraw,
+        string reason)
+    {
+        if (gameFinished)
+            return;
+
+        gameFinished = true;
+
+        GameResultData.SetResult(
+            winnerNames,
+            isDraw,
+            reason
+        );
+
+        selectedTile = null;
+
+        UpdatePlacementButtons();
+
+        if (isDraw)
+        {
+            ShowFeedback("¡La partida terminó en empate!");
+        }
+        else if (winnerNames != null && winnerNames.Count > 0)
+        {
+            ShowFeedback("¡" + winnerNames[0] + " ha ganado la partida!");
+        }
+
+        Debug.Log("Partida finalizada: " + reason);
+
+        if (GameSettings.SelectedMode == GameMode.Online)
+        {
+            if (PhotonNetwork.IsMasterClient &&
+                photonGameSyncManager != null)
+            {
+                photonGameSyncManager.BroadcastGameResult(
+                    winnerNames,
+                    isDraw,
+                    reason
+                );
+            }
+        }
+        else
+        {
+            SceneManager.LoadScene("Results");
+        }
+    }
+
+
+    public void MarkGameFinished()
+    {
+        gameFinished = true;
+        selectedTile = null;
+        UpdatePlacementButtons();
     }
 
     private void ShowFeedback(string message)

@@ -46,6 +46,8 @@ MonoBehaviour:
   - ReceiveDrawRequest
   - ReceivePassRequest
   - ReceiveReserveCount
+  - ReceiveGameResult
+  - RegisterRematchReady
   DisableAutoOpenWizard: 1
   ShowSettings: 0
   DevRegionSetOnce: 0

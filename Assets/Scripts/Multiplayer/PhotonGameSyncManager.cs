@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using System.Collections;
+using System.Linq;
 using Photon.Pun;
 using Photon.Realtime;
 using UnityEngine;
@@ -497,6 +499,70 @@ public class PhotonGameSyncManager : MonoBehaviourPunCallbacks
             tile,
             (DominoPlacementSide)sideValue
         );
+    }
+
+    public void BroadcastGameResult(
+        List<string> winnerNames,
+        bool isDraw,
+        string reason)
+    {
+        if (!PhotonNetwork.InRoom || !PhotonNetwork.IsMasterClient)
+            return;
+
+        string[] names = winnerNames != null
+            ? winnerNames.ToArray()
+            : new string[0];
+
+        syncView.RPC(
+            nameof(ReceiveGameResult),
+            RpcTarget.All,
+            names,
+            isDraw,
+            reason
+        );
+
+        StartCoroutine(LoadResultsSceneAfterDelay());
+    }
+
+    [PunRPC]
+    private void ReceiveGameResult(
+        string[] winnerNames,
+        bool isDraw,
+        string reason,
+        PhotonMessageInfo info)
+    {
+    
+        if (info.Sender == null || !info.Sender.IsMasterClient)
+        {
+            Debug.LogWarning("Se rechazó un resultado no autorizado.");
+            return;
+        }
+
+        List<string> receivedWinners = winnerNames != null
+            ? new List<string>(winnerNames)
+            : new List<string>();
+
+        GameResultData.SetResult(
+            receivedWinners,
+            isDraw,
+            reason
+        );
+
+        if (turnManager != null)
+            turnManager.MarkGameFinished();
+
+        Debug.Log("Resultado de partida recibido correctamente.");
+    }
+
+    private IEnumerator LoadResultsSceneAfterDelay()
+    {
+
+        yield return new WaitForSecondsRealtime(1f);
+
+        if (PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient)
+        {
+            PhotonNetwork.LoadLevel("Results");
+        }
     }
     
 }
